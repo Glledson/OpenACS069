@@ -1,4 +1,10 @@
+<div align="center">
+
+<img src="docs/assets/logo.png" alt="OpenACS069" width="220">
+
 # OpenACS069
+
+</div>
 
 Nova interface e experiência para gerenciamento TR-069 (CWMP), com foco em simplificar:
 
