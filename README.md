@@ -14,24 +14,36 @@ Nova interface e experiência para gerenciamento TR-069 (CWMP), com foco em simp
 
 ## Status
 
-Fase de definição concluída em 25/11/2026: base **GenieACS**, ambiente **Debian 13 + Docker**,
-arquitetura e roadmap documentados. Implementação ainda não iniciada.
+**Fase 0 concluída em 25/11/2026.** GenieACS 1.2.16 estável · Debian 13 + Docker · Caddy com TLS ·
+alvo >1000 CPEs. Implementação ainda não iniciada — próxima etapa: Fase 1 (stack base).
 
 ## Plano e arquitetura
 
 | Documento | O que contém |
 |---|---|
-| [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md) | Componentes, portas, fluxos de provisionamento, persistência, segurança e decisões |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Fases 0 a 5, entregáveis e pendências que exigem decisão |
+| [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md) | Componentes, portas, fluxos, persistência, segurança e decisões |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Fases 0 a 5, entregáveis e inputs operacionais necessários |
+
+## Fase 0 — decisões fechadas
+
+| Tema | Decisão |
+|---|---|
+| Proxy/TLS | Caddy + domínio próprio (Let's Encrypt) |
+| Escala | >1000 CPEs — workers do CWMP dimensionados desde já |
+| URL do ACS | DHCP option 43 **e** OMCI da OLT |
+| Firmware | Misto: FS local para modelos críticos, fabricante para os demais |
+| Versão | GenieACS 1.2.16 estável (1.3.0-dev descartada por instabilidade) |
+| Backup | Local + externo, incluindo `.env` |
 
 ## Stack planejada
 
 | Serviço | Função |
 |---|---|
-| `genieacs-cwmp` | Endpoint CWMP dos CPEs (7547) |
+| `caddy` | Única porta aberta (80/443); TLS e roteamento por host |
+| `genieacs-cwmp` | Endpoint CWMP dos CPEs (7547, via `acs.<dominio>`) |
 | `genieacs-nbi` | API REST de automação (7557, somente loopback — sem auth por design) |
-| `genieacs-fs` | Distribuição de firmware (7567) |
-| `genieacs-ui` | Interface web (3000, atrás de reverse proxy com HTTPS) |
+| `genieacs-fs` | Distribuição de firmware (7567, via `files.<dominio>`) |
+| `genieacs-ui` | Interface web (3000, via `ui.<dominio>`) |
 | MongoDB | Persistência de devices, presets, provisions e arquivos |
 
 ## Objetivos

@@ -1,18 +1,19 @@
 # OpenACS069 — arquitetura de implementação
 
-**Status:** plano técnico (25/11/2026). Nada disso está implementado ainda.
-**Base decidida:** GenieACS · **Alvo decidido:** Debian 13 + Docker.
+**Status:** plano técnico; **Fase 0 fechada em 25/11/2026**.
+**Base:** GenieACS **1.2.16 estável** · **Alvo:** Debian 13 + Docker · **Proxy:** Caddy com TLS.
+**Escala alvo:** mais de 1000 CPEs.
 
 Este documento traduz a visão do `README.md` (instalação, implantação, atualização) em componentes,
-fluxos e decisões verificáveis. Fatos do GenieACS foram conferidos na documentação oficial
-(`docs.genieacs.com`, acessada em 25/11/2026).
+fluxos e decisões verificáveis. Fatos do GenieACS foram conferidos na documentação oficial em
+25/11/2026. Use a documentação **stable (1.2.x)**, não a `latest` (1.3.0-dev, instável).
 
 ---
 
 ## 1. Escopo
 
-**Dentro:** ACS TR-069/CWMP para CPEs de ISP, com provisionamento configurável, interface de
-operação, distribuição de firmware e atualização segura do próprio ACS.
+**Dentro:** ACS TR-069/CWMP para CPEs de ISP (>1000 dispositivos), com provisionamento configurável,
+interface de operação, distribuição mista de firmware e atualização segura do próprio ACS.
 
 **Fora (por enquanto):** TR-369/USP, gestão de assinantes/financeiro, emissão de certificados por
 CPE, integração com sistema de gestão do ISP, alta disponibilidade multi-servidor.
@@ -22,16 +23,25 @@ CPE, integração com sistema de gestão do ISP, alta disponibilidade multi-serv
 ## 2. Visão geral
 
 ```
-   CPEs (roteadores/ONTs)
-        |  TR-069 / CWMP (HTTP ou HTTPS)
+   CPEs / ONTs (>1000)
+        |  CWMP sobre HTTPS
+        |  URL do ACS via DHCP option 43 OU OMCI (OLT)
         v
+   ┌────────────────────────── Internet ──────────────────────────┐
+   │                    Caddy (TLS, :443)                         │
+   │   acs.<dominio>   -> genieacs-cwmp:7547                      │
+   │   ui.<dominio>    -> genieacs-ui:3000                        │
+   │   files.<dominio> -> genieacs-fs:7567                        │
+   └────────────────────────────┬─────────────────────────────────┘
+                                v
    ┌──────────────────────────────────────────────────────────────┐
-   │                    Docker Compose (Debian 13)                │
+   │                 Docker Compose (Debian 13)                   │
    │                                                              │
    │  ┌───────────┐   ┌───────────┐   ┌───────────┐   ┌────────┐ │
    │  │ genieacs- │   │ genieacs- │   │ genieacs- │   │genieacs│ │
    │  │   cwmp    │   │   nbi     │   │    fs     │   │  -ui   │ │
    │  │  :7547    │   │  :7557    │   │  :7567    │   │ :3000  │ │
+   │  │ workers>1 │   │  loopback │   │           │   │        │ │
    │  └─────┬─────┘   └─────┬─────┘   └─────┬─────┘   └───┬────┘ │
    │        \          (sem auth)           |             |      │
    │         \              |               |             |      │
@@ -41,28 +51,30 @@ CPE, integração com sistema de gestão do ISP, alta disponibilidade multi-serv
    │                  │  MongoDB    │  devices, tasks, presets,  │
    │                  │  :27017     │  provisions, files, users  │
    │                  └──────┬──────┘                            │
-   │                         | volume persistente                │
    └─────────────────────────┼────────────────────────────────────┘
                              v
-                     backup (dump + config)
+                 backup local + cópia externa
 ```
 
 ---
 
 ## 3. Componentes
 
-| Serviço | Porta default | Bind default | Papel | Exposição planejada |
+| Serviço | Porta default | Bind default | Papel | Exposição decidida |
 |---|---|---|---|---|
-| `genieacs-cwmp` | 7547 | `::` | Endpoint CWMP onde os CPEs conectam; recebe Inform, executa provisions e devolve comandos | **Público** (CPEs), com TLS no fronts |
-| `genieacs-nbi` | 7557 | `127.0.0.1` | API REST para automação e para a própria UI | **Só loopback** — sem autenticação por design |
-| `genieacs-fs` | 7567 | `::` | Distribui arquivos de firmware/imagem para os CPEs | Interno ou via proxy; `FS_URL_PREFIX` se estiver atrás de proxy |
-| `genieacs-ui` | 3000 | `::` | Interface web de operação | **Atrás de reverse proxy com HTTPS e login** |
-| MongoDB | 27017 | — | Persistência de dispositivos, tarefas, presets, scripts e arquivos | Rede interna do Compose, sem porta publicada |
-| Reverse proxy | 443 (8080 no dev) | — | TLS, autenticação da UI, header seguro no NBI | **Proposta a confirmar** (Caddy ou nginx) |
+| `genieacs-cwmp` | 7547 | `::` | Endpoint CWMP; recebe Inform, executa provisions, devolve comandos | Público via Caddy (`acs.<dominio>`, HTTPS) |
+| `genieacs-nbi` | 7557 | `127.0.0.1` | API REST de automação e da própria UI | **Só loopback** — sem auth por design |
+| `genieacs-fs` | 7567 | `::` | Distribui firmware/imagens | Via Caddy (`files.<dominio>`); `FS_URL_PREFIX` obrigatório |
+| `genieacs-ui` | 3000 | `::` | Interface web de operação | Via Caddy (`ui.<dominio>`, HTTPS) |
+| `caddy` | 80/443 | — | TLS automático, roteamento por host | Única porta aberta na borda |
+| MongoDB | 27017 | — | Persistência de devices, tarefas, presets, scripts e arquivos | Rede interna do Compose, sem porta publicada |
 
-> O NBI não tem autenticação: a documentação recomenda mantê-lo em loopback e, se precisar de
-> acesso remoto, protegê-lo com reverse proxy que adicione autenticação. Publicar 7557 é
-> equivalente a dar controle total do ACS a quem alcançar a porta.
+> O NBI não tem autenticação: publicar 7557 é dar controle total do ACS a quem alcançar a porta.
+
+**Escala (>1000 CPEs):** `GENIEACS_CWMP_WORKER_PROCESSES=0` (padrão) já usa todos os cores; avaliar
+número de cores do host e, se necessário, replicar `genieacs-cwmp` atrás de balanceador — a doc
+oficial permite múltiplas instâncias de cada serviço em load balancing/failover. Monitorar
+fila de `tasks`, tempo de processamento de Inform e conexões simultâneas antes do rollout.
 
 ---
 
@@ -70,48 +82,50 @@ CPE, integração com sistema de gestão do ISP, alta disponibilidade multi-serv
 
 ### 4.1 Provisionamento de um CPE (o coração do sistema)
 
-1. O CPE conecta em `http(s)://<acs>/:7547` e envia **Inform** (serial, modelo, parâmetros).
-2. O `genieacs-cwmp` grava/atualiza o device no MongoDB e executa os **presets** cuja condição casa
-   (ex.: `DeviceID.Model` = certo modelo, ou tag `novo`).
-3. Cada preset chama um **provision** (script JavaScript) que declara os parâmetros desejados via
-   `declare()`, `set()` e `commit()` — nunca "adivinha" valores.
-4. Se houver mudança, o ACS responde ao Inform com `SetParameterValues`/`Reboot` etc.
-5. O resultado volta em um novo Inform; o device fica com `tags` e parâmetros atualizados.
-6. A UI mostra o device, seus parâmetros, tarefas pendentes e histórico de sessões.
+1. O CPE descobre a URL do ACS por **DHCP option 43** ou por **OMCI via OLT** (mecanismo dependente
+   do vendor da OLT/ONT — documentar o comando específico no runbook da Fase 3).
+2. O CPE conecta em `https://acs.<dominio>/` e envia **Inform** (serial, modelo, parâmetros).
+3. O `genieacs-cwmp` grava/atualiza o device no Mongo e executa os **presets** cuja condição casa
+   (ex.: `DeviceID.Model`, tag `novo`).
+4. Cada preset chama um **provision** (JavaScript) que declara os parâmetros via `declare()`,
+   `set()` e `commit()` — nunca "adivinha" valores.
+5. Se houver mudança, o ACS responde com `SetParameterValues`/`Reboot` etc.
+6. O resultado volta em novo Inform; o device fica com `tags` e parâmetros atualizados.
+7. A UI mostra device, parâmetros, tarefas pendentes e histórico de sessões.
 
-**Regra de ouro (mesma do IAgo):** valor de configuração só existe em preset/provision versionado
-no repositório. A UI é visão operacional, não fonte da verdade para regras de negócio.
+**Regra de ouro:** valor de configuração só existe em preset/provision versionado no Git. A UI é
+visão operacional, não fonte da verdade para regras de negócio.
 
-### 4.2 Firmware
+### 4.2 Firmware misto
 
-- Pequeno volume: `genieacs-fs` (:7567) guarda o arquivo no Mongo e gera a URL de Download.
-- Se FS e CWMP estiverem atrás de proxy ou em hosts diferentes, definir `GENIEACS_FS_URL_PREFIX`
-  com a URL pública, senão o CPE recebe um endereço que não alcança.
-- Firmware é sempre **declarado por provision** (parâmetro `URL` + `Download`), não digitado na mão.
+- **Modelos críticos:** arquivos no `genieacs-fs`, sob controle do ISP, versionados e com
+  `GENIEACS_FS_URL_PREFIX=https://files.<dominio>/` (senão o CPE recebe URL inalcançável).
+- **Demais modelos:** URL do fabricante, declarada no provision — sem hospedar arquivo, mas com
+  dependência externa (registrada como risco).
+- Em ambos os casos, o Download é disparado por provision, nunca digitado na mão na UI.
 
 ### 4.3 Operação e automação
 
-- Interface: `genieacs-ui` (:3000) atrás do proxy; login local do GenieACS por enquanto.
-- Automação: chamadas ao NBI (`127.0.0.1:7557`) a partir de scripts na própria máquina ou de
-  containers na mesma rede — nunca de fora.
+- Interface: `genieacs-ui` atrás do Caddy, com login local do GenieACS por enquanto.
+- Automação: chamadas ao NBI (`127.0.0.1:7557`) de scripts na própria máquina ou containers da
+  mesma rede — nunca de fora.
 - Consultas úteis: listar devices por tag, disparar tarefa, ler parâmetro, aplicar preset.
 
-### 4.4 Atualização do próprio OpenACS (o terceiro objetivo do README)
+### 4.4 Atualização do próprio OpenACS
 
-1. Fixar versão de `genieacs` e `mongo` em um arquivo de versões (`.env`), nunca `latest`.
-2. Antes de subir: `backup` do Mongo + cópia do `.env` e dos scripts de provision.
-3. Subir em staging (ou com um CPE de teste) e checar: login na UI, Inform de teste, provision
-   aplicado, download de firmware.
-4. Só então aplicar em produção; rollback = voltar a tag anterior da imagem + restaurar dump.
+1. Versão fixada: **GenieACS 1.2.16**; Mongo fixado no `.env`. Nunca `latest`.
+2. Antes de subir: dump do Mongo + cópia do `.env`, presets e provisions.
+3. Subir em staging (ou CPE de teste) e checar: login na UI, Inform de teste, provision aplicado,
+   Download de firmware local e externo.
+4. Aplicar em produção; rollback = voltar à tag anterior da imagem + restaurar dump.
 
-Migrações de esquema do Mongo feitas pelo GenieACS não são revertidas automaticamente — backup
-primeiro, downgrade depois só se o release permitir.
+Migrações de esquema do Mongo não são revertidas automaticamente — backup primeiro.
 
 ---
 
 ## 5. Persistência e configuração
 
-### 5.1 Dados (coleções principais do Mongo — conferir na versão fixada)
+### 5.1 Dados (coleções principais — conferir na 1.2.16)
 
 | Coleção | Conteúdo |
 |---|---|
@@ -120,40 +134,47 @@ primeiro, downgrade depois só se o release permitir.
 | `presets` | regras de aplicação por condição |
 | `provisions` | scripts JavaScript de provisionamento |
 | `virtualParameters` | parâmetros calculados |
-| `files` | firmware/imagens servidas pelo FS |
+| `files` | firmware servido pelo FS |
 | `users`, `permissions`, `sessions` | acesso à UI |
 
-O volume do Mongo é o único estado durável do ACS. **Sem ele + sem o `.env`, não há recuperação.**
+O volume do Mongo é o único estado durável do ACS. Backup local **e** externo.
 
-### 5.2 Variáveis (todas com prefixo `GENIEACS_`)
+### 5.2 Variáveis (prefixo obrigatório `GENIEACS_`)
 
 | Variável | Uso | Valor planejado |
 |---|---|---|
 | `GENIEACS_MONGODB_CONNECTION_URL` | conexão com o banco | `mongodb://mongo:27017/genieacs` (rede interna) |
-| `GENIEACS_UI_JWT_SECRET` | assina o cookie da UI | gerado no install, guardado no `.env` |
-| `GENIEACS_CWMP_PORT`, `GENIEACS_NBI_PORT`, `GENIEACS_FS_PORT`, `GENIEACS_UI_PORT` | portas | 7547 / 7557 / 7567 / 3000 |
+| `GENIEACS_UI_JWT_SECRET` | assina cookie da UI | gerado no install, 48–64 caracteres, no `.env` |
+| `GENIEACS_CWMP_PORT`, `NBI_PORT`, `FS_PORT`, `UI_PORT` | portas | 7547 / 7557 / 7567 / 3000 |
 | `GENIEACS_NBI_INTERFACE` | bind do NBI | `127.0.0.1` (manter) |
+| `GENIEACS_CWMP_WORKER_PROCESSES` | workers do CWMP | `0` (todos os cores), ajustar após teste de carga |
 | `GENIEACS_EXT_DIR` | scripts de extensão | volume montado do repo |
-| `GENIEACS_*_ACCESS_LOG_FILE` | logs de acesso | `/var/log/genieacs/...`, com rotação |
-| `GENIEACS_CWMP_SSL_CERT` / `_KEY` | TLS no CWMP | definido na Fase 3 (proxy ou direto) |
+| `GENIEACS_FS_URL_PREFIX` | URL pública do FS | `https://files.<dominio>/` |
+| `GENIEACS_CWMP_SSL_CERT` / `_KEY` | TLS no CWMP | **não usar**: TLS termina no Caddy |
+| `GENIEACS_*_ACCESS_LOG_FILE` | logs de acesso | `/var/log/genieacs/...`, com logrotate 30 dias |
 
-> **Divergência de docs:** o guia de instalação sugere um JWT de 128 bytes em hex (256 caracteres),
-> mas a referência de variáveis diz que `UI_JWT_SECRET` aceita **até 64 caracteres**. Gerar um
-> secreto aleatório de **48–64 caracteres** e validar o login na Fase 1.
+> **Divergência de docs:** o guia sugere JWT de 128 bytes hex (256 caracteres), mas a referência
+> limita `UI_JWT_SECRET` a 64 caracteres. Gerar 48–64 e validar o login na Fase 1.
 
 ---
 
-## 6. Decisões tomadas (25/11/2026)
+## 6. Decisões tomadas
 
 | # | Decisão | Motivo |
 |---|---|---|
-| 1 | Usar **GenieACS** como base | Open-source maduro, API REST e provisionamento por scripts — reduz complexidade operacional sem reimplementar CWMP |
-| 2 | **Debian 13 + Docker Compose** | Padrão dos projetos anteriores; isola Node/Mongo do sistema e torna a instalação repetível |
-| 3 | NBI em `127.0.0.1`, sem porta publicada | API sem autenticação por design |
-| 4 | UI atrás de reverse proxy com HTTPS (proposta) | A doc alerta que produção exige TLS e `UI_JWT_SECRET` único |
-| 5 | Versões fixadas em `.env`, nunca `latest` | Atualização previsível é um dos objetivos do projeto |
-| 6 | Provisions/presets versionados no Git | Regras de configuração auditáveis e reproduzíveis |
-| 7 | Primeiro documento = plano, não código | Decisão do usuário para evitar retrabalho |
+| 1 | **GenieACS 1.2.16 estável** | Última estável; 1.2.15 corrigiu RCE crítico e 1.2.16 corrigiu regressão na UI. 1.3.0-dev é instável |
+| 2 | **Debian 13 + Docker Compose** | Repetível e isolado; padrão dos projetos anteriores |
+| 3 | **Caddy + domínio próprio** | TLS automático via Let's Encrypt; uma única porta de entrada |
+| 4 | NBI em `127.0.0.1`, sem porta publicada | API sem autenticação por design |
+| 5 | UI e CWMP atrás do Caddy | HTTPS obrigatório em produção; TLS centralizado |
+| 6 | `FS_URL_PREFIX` = `https://files.<dominio>/` | CPE precisa de URL publicamente alcançável |
+| 7 | **Escala alvo > 1000 CPEs** | Dimensionar workers, fila de tasks e backup desde o início |
+| 8 | URL do ACS via **DHCP option 43 e OMCI da OLT** | Cobre CPEs comuns e ONTs gerenciadas pela OLT |
+| 9 | Firmware **misto** (FS local para críticos, fabricante para o resto) | Controle onde importa, sem hospedar tudo |
+| 10 | Backup **local + externo** (inclui `.env`) | Sobreviver à falha do host |
+| 11 | Versões fixadas em `.env`, nunca `latest` | Atualização previsível é objetivo do projeto |
+| 12 | Presets/provisions versionados no Git | Regras auditáveis e reproduzíveis |
+| 13 | Começar por plano, não código | Decisão do usuário para evitar retrabalho |
 
 ---
 
@@ -161,31 +182,43 @@ O volume do Mongo é o único estado durável do ACS. **Sem ele + sem o `.env`, 
 
 | Risco | Mitigação |
 |---|---|
-| NBI exposto = controle total sem auth | Bind em loopback; firewall; se precisar remoto, proxy com auth |
-| CPEs configurados com URL errada | Documentar a URL do ACS e validar com um CPE de teste antes de rollout |
+| NBI exposto = controle total sem auth | Bind em loopback; firewall; nunca publicar 7557 |
+| >1000 CPEs satura o CWMP | Workers = cores; teste de carga; observar fila de `tasks` e tempo de Inform |
+| URL do ACS divergente entre DHCP 43 e OMCI | Documentar as duas origens; validar com CPE e ONT reais no piloto |
+| OMCI é específico por vendor da OLT | Registrar comando/modelo exato no runbook da Fase 3 |
+| Firmware do fabricante indisponível | Usar FS local para modelos críticos; monitorar falhas de Download |
+| `FS_URL_PREFIX` errado | Testar Download real com CPE atrás do Caddy |
 | Atualização quebra provisions | Versão fixada + staging + smoke test + dump antes |
-| Mongo sem auth na rede interna | Rede interna do Compose, sem publicar 27017; credenciais se habilitadas ficam no `.env` |
-| Firmware com URL inalcançável | `FS_URL_PREFIX` coerente com o proxy; testar Download real |
-| Perda do `.env` | Cópia junto do backup (JWT secret e connection string) |
-| Crescimento de logs/histórico | logrotate (30 dias) e política de retenção a definir |
+| Mongo sem auth na rede interna | Rede interna do Compose, sem publicar 27017 |
+| Perda do host = perda do backup local | Cópia externa automática do dump + `.env` |
+| Crescimento de logs/histórico | logrotate 30 dias e política de retenção |
 
 ---
 
-## 8. Pendências que exigem decisão antes da Fase 1
+## 8. Fase 0 — encerrada (25/11/2026)
 
-1. **Domínio e TLS:** Caddy (automático) ou nginx + certificado existente?
-2. **Escala e vendors:** quantos CPEs e quais modelos? Define quantos presets iniciais.
-3. **Distribuição da URL do ACS:** DHCP option 43, config de fábrica ou config manual?
-4. **Firmware:** hospedar no FS local ou usar URL do fabricante?
-5. **Versão do GenieACS:** `1.2.x` estável ou `1.3.0-dev` (docs mais recentes)?
-6. **Backup offsite:** local apenas ou cópia externa?
+| Pendência anterior | Decisão |
+|---|---|
+| Domínio e TLS | Caddy + domínio próprio, Let's Encrypt |
+| Escala e vendors | >1000 CPEs; dimensionar desde já |
+| Distribuição da URL do ACS | DHCP option 43 **e** OMCI da OLT |
+| Firmware | Misto: FS local (críticos) + URL do fabricante |
+| Versão do GenieACS | 1.2.16 estável |
+| Backup offsite | Local + externo, com `.env` |
+
+**Inputs ainda necessários para a Fase 1 (não são decisões de arquitetura):**
+nome real do domínio, credenciais do destino externo do backup, modelos/vendores específicos dos
+CPEs e da OLT (para escrever presets e o comando OMCI no runbook).
 
 ---
 
 ## 9. Fontes
 
-- `https://docs.genieacs.com/en/latest/installation-guide.html` — componentes, pré-requisitos
+- `https://docs.genieacs.com/en/stable/` — documentação da versão estável (1.2.x).
+- `https://docs.genieacs.com/en/stable/installation-guide.html` — componentes, pré-requisitos
   (Node ≥ 12.13, MongoDB ≥ 3.6), systemd, JWT, logrotate.
-- `https://docs.genieacs.com/en/latest/environment-variables.html` — portas, binds, variáveis.
+- `https://docs.genieacs.com/en/stable/environment-variables.html` — portas, binds, variáveis.
+- `https://github.com/genieacs/genieacs/releases` — v1.2.16 (latest estável).
+- `https://genieacs.com/blog/2026/03/26/genieacs-1.2.15-released/` — correção de RCE crítico.
 - `https://docs.genieacs.com/en/latest/api-reference.html` — NBI REST.
 - `docs/ROADMAP.md` — próximas fases e entregáveis.
