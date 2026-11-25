@@ -1,0 +1,99 @@
+name: openacs069
+
+# Fase 1 — stack base em dev (HTTP). Ver docs/ARQUITETURA.md para o desenho final com TLS.
+# O container genieacs roda os 4 servicos (cwmp, nbi, fs, ui) via supervisord,
+# exatamente como na imagem upstream. NBI nao tem porta publicada.
+
+services:
+  mongo:
+    image: ${MONGO_IMAGE:?defina MONGO_IMAGE no .env}
+    restart: unless-stopped
+    environment:
+      MONGO_DATA_DIR: /data/db
+      MONGO_LOG_DIR: /var/log/mongodb
+    volumes:
+      - mongo_data:/data/db
+      - mongo_config:/data/configdb
+    networks:
+      - openacs
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  genieacs:
+    image: ${GENIEACS_IMAGE:?defina GENIEACS_IMAGE no .env}
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      GENIEACS_MONGODB_CONNECTION_URL: mongodb://mongo:27017/genieacs?authSource=admin
+      GENIEACS_UI_JWT_SECRET: ${GENIEACS_UI_JWT_SECRET:?defina GENIEACS_UI_JWT_SECRET no .env}
+      GENIEACS_FS_URL_PREFIX: ${GENIEACS_FS_URL_PREFIX:?defina GENIEACS_FS_URL_PREFIX no .env}
+      GENIEACS_CWMP_WORKER_PROCESSES: ${GENIEACS_CWMP_WORKER_PROCESSES:-0}
+      GENIEACS_EXT_DIR: /opt/genieacs/ext
+      GENIEACS_CWMP_ACCESS_LOG_FILE: /var/log/genieacs/genieacs-cwmp-access.log
+      GENIEACS_NBI_ACCESS_LOG_FILE: /var/log/genieacs/genieacs-nbi-access.log
+      GENIEACS_FS_ACCESS_LOG_FILE: /var/log/genieacs/genieacs-fs-access.log
+      GENIEACS_UI_ACCESS_LOG_FILE: /var/log/genieacs/genieacs-ui-access.log
+      GENIEACS_DEBUG_FILE: /var/log/genieacs/genieacs-debug.yaml
+    volumes:
+      - ext_volume:/opt/genieacs/ext
+    expose:
+      - "7547" # CWMP
+      - "7557" # NBI — sem auth, nunca publicar
+      - "7567" # FS
+      - "3000" # UI
+    networks:
+      - openacs
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:3000"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  genieacs-sim:
+    # CPE simulado para o smoke test (somente dev):
+    #   docker compose --profile testing up -d genieacs-sim
+    image: ${GENIEACS_SIM_IMAGE:-drumsergio/genieacs-sim-container:1.0.1}
+    restart: unless-stopped
+    depends_on:
+      genieacs:
+        condition: service_healthy
+    profiles:
+      - testing
+    networks:
+      - openacs
+
+  caddy:
+    image: ${CADDY_IMAGE:?defina CADDY_IMAGE no .env}
+    restart: unless-stopped
+    depends_on:
+      genieacs:
+        condition: service_healthy
+    ports:
+      - "8080:8080" # UI
+      # Portas altas em dev: 7547 ja esta ocupada pela stack l8acs no host Windows.
+      # Em producao, Caddy escuta 80/443 e encaminha internamente para 7547/7567.
+      - "17547:17547" # CWMP
+      - "17567:17567" # FS
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - openacs
+
+volumes:
+  mongo_data:
+  mongo_config:
+  ext_volume:
+  caddy_data:
+  caddy_config:
+
+networks:
+  openacs:

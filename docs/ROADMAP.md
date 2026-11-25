@@ -1,7 +1,8 @@
 # OpenACS069 — roadmap
 
-**Status:** Fase 0 **concluída em 25/11/2026**. Foco: arquitetura; base: GenieACS 1.2.16 estável;
-alvo: Debian 13 + Docker; proxy: Caddy; escala alvo: >1000 CPEs.
+**Status:** Fase 0 **concluída em 25/11/2026**; Fase 1 **validada em staging em 25/11/2026**
+(stack Docker no ar, UI/Inform/Download OK). Foco: arquitetura; base: GenieACS 1.2.16 estável;
+alvo: Debian 13 + Docker; proxy: Caddy (HTTP no dev, TLS na Fase 3); escala alvo: >1000 CPEs.
 Atualize a coluna **Estado** conforme as fases avançarem. Decisões detalhadas em
 `docs/ARQUITETURA.md`.
 
@@ -28,23 +29,25 @@ Atualize a coluna **Estado** conforme as fases avançarem. Decisões detalhadas 
 | Versão do GenieACS | 1.2.16 estável (1.2.15 corrigiu RCE; 1.3.0-dev é instável) |
 | Backup offsite | Local + externo, com `.env` (JWT secret e connection string) |
 
-## Fase 1 — Stack base e instalação repetível
+## Fase 1 — Stack base e instalação repetível (validada em staging)
 
-**Entrega:** `docker compose up -d` sobe ACS funcional; Caddy termina TLS; login na UI; CPE de teste
-faz Inform.
+**Entrega:** `docker compose up -d` sobe ACS funcional em dev HTTP; login na UI; CPE de teste
+faz Inform e recebe Download de firmware. TLS com domínio real fica para a Fase 3.
 
-- [ ] `docker-compose.yml` com `mongo`, `genieacs-cwmp`, `genieacs-nbi`, `genieacs-fs`,
-      `genieacs-ui` e `caddy`
-- [ ] `.env.example` com `GENIEACS_VERSION=1.2.16`, versão do Mongo fixada, connection string,
-      `GENIEACS_UI_JWT_SECRET` (48–64 caracteres, sem valor real) e `GENIEACS_FS_URL_PREFIX`
-- [ ] Caddy configurado para `acs.<dominio>`, `ui.<dominio>` e `files.<dominio>` (domínio real a
-      informar)
-- [ ] Volumes nomeados para Mongo e extensões; healthcheck do Mongo
-- [ ] NBI em `127.0.0.1` sem porta publicada; Caddy como única porta aberta (80/443)
-- [ ] `GENIEACS_CWMP_WORKER_PROCESSES` ajustado ao número de cores do host
-- [ ] `backup.sh` (dump do Mongo + `.env` + provisions) e `restore.sh`, com cópia externa
-- [ ] `install.sh` guiado (whiptail), no espírito do `Setup_Server`
-- [ ] Smoke test documentado: `curl` no NBI via loopback, login na UI, Inform de CPE de teste
+| Item | Estado | Observação (25/11/2026) |
+|---|---|---|
+| `docker-compose.yml` com `mongo`, `genieacs`, `caddy` e perfil `testing` (`genieacs-sim`) | ✅ | `genieacs` roda `cwmp`/`nbi`/`fs`/`ui` via supervisord, como na imagem upstream; separar em containers próprios quando o dimensionamento exigir |
+| `.env.example` com imagens fixadas, `GENIEACS_UI_JWT_SECRET` e `GENIEACS_FS_URL_PREFIX` | ✅ | `drumsergio/genieacs:1.2.16.6`, `mongo:9.0.4`, `caddy:2.10.2-alpine`, `genieacs-sim-container:1.0.1`; secret real apenas em `/opt/openacs/.env` (600) |
+| Caddy com `acs.<dominio>`, `ui.<dominio>` e `files.<dominio>` + TLS | ⏳ | Fase 3: depende do domínio real. Em dev: HTTP em `8080`, `17547`, `17567` |
+| Volumes nomeados (Mongo, extensões, Caddy) e healthcheck do Mongo | ✅ | `docker compose ps` mostrou Mongo e GenieACS `healthy` |
+| NBI sem porta publicada | ✅ | Teste por loopback dentro do container (`wget http://127.0.0.1:7557/devices`) |
+| `GENIEACS_CWMP_WORKER_PROCESSES` | ✅ | `0` = todos os cores do host; revisar no host de produção |
+| `backup.sh` + `restore.sh` com cópia externa | ⏳ | Fase 3 |
+| `install.sh` guiado (whiptail) | ⏳ | Fase 3 |
+| Smoke test: NBI, UI, Inform e Download | ✅ | UI 200, CWMP 405 (GET), FS 404 (sem arquivo), device `202BC1-BM632w-000000` registrado, `Download` no CWMP e `Fetch file` no FS |
+
+> Portas altas em dev (`17547`/`17567`) porque a stack antiga `l8acs` ocupa `7547` no host Windows;
+> a stack antiga foi preservada e não foi alterada.
 
 ## Fase 2 — Provisionamento
 

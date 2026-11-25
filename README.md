@@ -14,8 +14,9 @@ Nova interface e experiência para gerenciamento TR-069 (CWMP), com foco em simp
 
 ## Status
 
-**Fase 0 concluída em 25/11/2026.** GenieACS 1.2.16 estável · Debian 13 + Docker · Caddy com TLS ·
-alvo >1000 CPEs. Implementação ainda não iniciada — próxima etapa: Fase 1 (stack base).
+**Fase 0 concluída e Fase 1 validada em staging em 25/11/2026.** GenieACS 1.2.16 estável ·
+Debian 13 + Docker · Caddy em HTTP no dev (TLS na Fase 3) · alvo >1000 CPEs.
+Próximas etapas: provisionamento (Fase 2), domínio/TLS e backup (Fase 3).
 
 ## Plano e arquitetura
 
@@ -51,3 +52,40 @@ alvo >1000 CPEs. Implementação ainda não iniciada — próxima etapa: Fase 1 
 - Reduzir a complexidade operacional de plataformas ACS/TR-069.
 - Oferecer fluxos claros para onboarding, configuração e manutenção.
 - Facilitar atualizações com processos previsíveis e documentados.
+
+## Subindo em dev (Debian 13 + Docker)
+
+```bash
+cp .env.example .env
+openssl rand -hex 32   # cole o resultado em GENIEACS_UI_JWT_SECRET no .env
+docker compose up -d
+docker compose ps
+```
+
+| Serviço | URL em dev |
+|---|---|
+| UI | `http://<ip-da-vm>:8080` |
+| CWMP (CPEs) | `http://<ip-da-vm>:17547` |
+| Firmware (FS) | `http://<ip-da-vm>:17567/` |
+| NBI | **não publicado** — acessível só dentro da rede do Compose |
+
+> As portas CWMP/FS em dev são altas (`17547`/`17567`) porque a stack antiga `l8acs` já ocupa
+> `7547` no host Windows. Em produção o Caddy escuta em 80/443 e encaminha internamente.
+
+Smoke test com um CPE simulado (dev):
+
+```bash
+docker compose --profile testing up -d genieacs-sim
+docker compose exec genieacs wget -qO- http://127.0.0.1:7557/devices
+```
+
+Validação de staging executada em 25/11/2026: login na UI, assistente inicial, Inform do CPE
+simulado (`202BC1-BM632w-000000`) e Download de firmware (`Download` no CWMP + `Fetch file` no FS).
+O arquivo de teste pode ser enviado em **Admin → Files** e aplicado em **Devices → Push file**.
+
+Na primeira visita à UI, conclua o assistente e troque a senha `admin`/`admin`.
+
+> O container `genieacs` roda os quatro serviços (`cwmp`, `nbi`, `fs`, `ui`) via supervisord,
+> como na imagem upstream. A separação em um container por serviço fica para quando o
+> dimensionamento (>1000 CPEs) exigir. Em dev o Caddy usa HTTP; o TLS com domínio real entra
+> na Fase 3.

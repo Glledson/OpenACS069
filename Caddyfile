@@ -1,0 +1,17 @@
+# Modo DEV — HTTP puro, sem TLS.
+# Na Fase 3, trocar por tres hosts com TLS automatico:
+#   acs.<dominio>    -> genieacs:7547
+#   ui.<dominio>     -> genieacs:3000
+#   files.<dominio>  -> genieacs:7567
+
+:8080 {
+	reverse_proxy genieacs:3000
+}
+
+:17547 {
+	reverse_proxy genieacs:7547
+}
+
+:17567 {
+	reverse_proxy genieacs:7567
+}
